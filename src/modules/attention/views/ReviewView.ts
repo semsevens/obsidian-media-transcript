@@ -1,4 +1,5 @@
-import { App, ItemView, Menu, Notice, WorkspaceLeaf, TFile, MarkdownRenderer, setIcon } from 'obsidian';
+import { App, ItemView, Menu, Notice, WorkspaceLeaf, TAbstractFile, TFile, MarkdownRenderer, setIcon } from 'obsidian';
+import { parseSubtitle } from '../../../utils/subtitleParser';
 import type AttentionPlugin from '../main';
 import { IndexEntry, Bucket, BUCKET_ORDER } from '../store/review';
 import { Annotation, isComment, lastMarked, pdfPage } from '../model';
@@ -15,6 +16,8 @@ import { CommentModal } from '../ui/CommentModal';
 import { asEl } from '../dom';
 import { claimMenu, onLongPress } from '../ui/touch';
 import { describeMark } from '../store/describeMark';
+import { quoteMark } from '../store/quoteMark';
+import { endOfSegment, PLAY_ON } from '../hosts/transcript/segmentEnd';
 import { readable, readablePdf } from '../anchor/cjk';
 import { preferredTrack, tracksFor } from '../hosts/transcript/trackFor';
 import { segmentsFor } from '../hosts/transcript/segments';
@@ -407,6 +410,10 @@ export class ReviewView extends ItemView {
       .onClick(() => { void this.markAgain(targetPath, annotation); }));
     menu.addItem(i => i.setTitle(isComment(annotation) ? t('attention.menuEditComment') : t('attention.menuAddComment'))
       .setIcon('message-square').onClick(() => this.editComment(targetPath, annotation)));
+    menu.addItem(i => i.setTitle(t('attention.menuCopyQuote')).setIcon('quote')
+      .onClick(() => { void this.copyQuote(annotation, targetPath, 'quote'); }));
+    menu.addItem(i => i.setTitle(t('attention.menuCopyLink')).setIcon('link-2')
+      .onClick(() => { void this.copyQuote(annotation, targetPath, 'link'); }));
     menu.addItem(i => i.setTitle(t('attention.menuCopyDetails')).setIcon('copy')
       .onClick(() => { void this.copyDetails(annotation, targetPath); }));
     menu.addItem(i => i.setTitle(t('attention.menuReattach')).setIcon('link')
@@ -439,6 +446,44 @@ export class ReviewView extends ItemView {
     });
     await navigator.clipboard.writeText(text);
     new Notice(t('attention.noticeCopied'));
+  }
+
+  /**
+   * Put a quote of the mark on the clipboard whose link leads back to it — to
+   * paste into a note (`quote`) or a drawing (`link`).
+   */
+  private async copyQuote(annotation: Annotation, targetPath: string, as: 'quote' | 'link'): Promise<void> {
+    let segmentEnd: number | undefined;
+    const file = this.app.vault.getAbstractFileByPath(targetPath);
+    if (annotation.anchor.kind === 'transcript') {
+      segmentEnd = await this.segmentEnd(file, targetPath, annotation.anchor.start);
+    }
+    const out = quoteMark(annotation, {
+      targetPath,
+      segmentEnd,
+      title: annotation.anchor.kind === 'transcript' ? recordingTitle(targetPath) : undefined,
+      clock: fmtTime,
+      link: (path, subpath, alias) => file instanceof TFile
+        ? this.app.fileManager.generateMarkdownLink(file, '', subpath, alias)
+        : `[[${path}${subpath}|${alias}]]`,
+    });
+    await navigator.clipboard.writeText(as === 'quote' ? out.quote : out.link);
+    new Notice(t('attention.noticeQuoteCopied'));
+  }
+
+  /** Where the line starting at `start` ends: the track says; else the next line's start. */
+  private async segmentEnd(file: TAbstractFile | null, owner: string, start: number): Promise<number | undefined> {
+    if (file instanceof TFile && ['json', 'srt', 'vtt'].includes(file.extension.toLowerCase())) {
+      try {
+        const segs = parseSubtitle(await this.app.vault.cachedRead(file), file.extension);
+        const line = segs.find(s => Math.abs(s.startTime - start) < 0.5) ??
+          segs.find(s => s.startTime <= start && start < s.endTime);
+        if (line && line.endTime > start) return line.endTime;
+      } catch { /* fall through */ }
+    }
+    const starts = ((await segmentsFor(this.app, owner))?.segs ?? []).map(s => s.start);
+    const end = endOfSegment(starts, start, Infinity);
+    return end !== PLAY_ON && Number.isFinite(end) ? end : undefined;
   }
 
   private async reattach(targetPath: string, annotation: Annotation): Promise<void> {
@@ -495,6 +540,13 @@ export class ReviewView extends ItemView {
     // Marking it seen is what makes "prefer things you haven't revisited" work.
     await this.plugin.markReviewed({ targetPath, annotation });
   }
+}
+
+/** `x/talk.vibevoice-4bit.json` → `talk`: a track is named after its recording. */
+function recordingTitle(trackPath: string): string {
+  const name = (trackPath.split('/').pop() ?? trackPath).replace(/\.(json|srt|vtt)$/i, '');
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? name.slice(0, dot) : name;
 }
 
 function fmtTime(seconds: number): string {

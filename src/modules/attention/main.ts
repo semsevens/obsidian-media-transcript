@@ -28,6 +28,8 @@ import { planMove } from './store/migrateToTrack';
 import { ViewModeHost } from './hosts/markdown/viewModeHost';
 import type { ViewModeTarget } from './viewMode';
 import { t } from '../../i18n';
+import { parseMarkFragment } from './store/quoteMark';
+import { reveal } from './hosts/markdown/reveal';
 
 export default class AttentionPlugin extends ModulePlugin {
   settings!: AttentionSettings;
@@ -116,7 +118,48 @@ export default class AttentionPlugin extends ModulePlugin {
       this.registerEvent(this.app.vault.on('delete', changed));
     });
 
+    this.followMarkLinks();
+
     this.addSettingTab(new AttentionSettingTab(this.app, this));
+  }
+
+  /**
+   * `[[note#at=<id>]]` — a copied mark's link — opens the note at the mark.
+   *
+   * Every way of following a link ends in the opened view being handed the
+   * subpath: a click in a note, in a drawing, a search result. So that is where
+   * it is caught, once, rather than in each place a link can be clicked. The
+   * view is given the rest of its state as usual; Obsidian would only have
+   * looked for a heading called `at=…` and found none.
+   */
+  private followMarkLinks(): void {
+    const proto = MarkdownView.prototype as unknown as { setEphemeralState: (this: MarkdownView, state: unknown) => void };
+    const original = proto.setEphemeralState;
+    const reveal = (file: TFile, id: string) => { void this.revealMark(file, id); };
+    const patched = function (this: MarkdownView, state: unknown): void {
+      const subpath = (state as { subpath?: unknown } | null)?.subpath;
+      const id = typeof subpath === 'string' ? parseMarkFragment(subpath) : null;
+      if (!id || !this.file) {
+        original.call(this, state);
+        return;
+      }
+      const { subpath: _drop, ...rest } = state as Record<string, unknown>;
+      original.call(this, rest);
+      reveal(this.file, id);
+    };
+    proto.setEphemeralState = patched;
+    this.register(() => {
+      if (proto.setEphemeralState === patched) proto.setEphemeralState = original;
+    });
+  }
+
+  private async revealMark(file: TFile, id: string): Promise<void> {
+    const annotation = (await this.store.get(file.path)).annotations.find(a => a.id === id);
+    if (!annotation) {
+      new Notice(t('attention.noticeMarkGone'));
+      return;
+    }
+    await reveal(this.app, file, annotation, null);
   }
 
   /** Mark style is a body class, so switching it needs no repaint. */

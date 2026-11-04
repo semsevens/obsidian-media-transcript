@@ -14,7 +14,7 @@ import type { QueueEntry } from './library/playlist';
 import { formatSize } from './utils/format';
 import { pickArrangement, SIDE_MIN_WIDTH_PORTRAIT, type Arrangement } from './ui/videoLayout';
 import { parseSubtitle, SubtitleSegment, formatTime } from './utils/subtitleParser';
-import { parseTimeFragment, timeFragment, timeRangeFragment } from './utils/timeFragment';
+import { parseTimeRange, timeFragment, timeRangeFragment } from './utils/timeFragment';
 import { joinParts, quoteBlock, quoteLabel } from './utils/quote';
 import { t, type TextKey } from './i18n';
 import { renderBar, renderCover } from './library/PlayerBar';
@@ -242,8 +242,11 @@ export class MediaTranscriptView extends FileView {
   // Obsidian hands a link's subpath here, e.g. `[[talk.m4a#t=83]]` → '#t=83'.
   setEphemeralState(state: unknown) {
     const subpath = (state as { subpath?: unknown } | null)?.subpath;
-    const at = parseTimeFragment(typeof subpath === 'string' ? subpath : null);
-    if (at !== null) this.seekTo(at);
+    const range = parseTimeRange(typeof subpath === 'string' ? subpath : '');
+    if (!range) return;
+    this.seekTo(range.start);
+    // A passage, as a quote links to: show which lines it is.
+    if (range.end !== null) this.showPassage(range.start, range.end);
   }
 
   /**
