@@ -53,24 +53,28 @@ export class ProgressList {
 
   constructor(private plugin: MediaTranscriptPlugin, private host: ProgressHost) {}
 
-  async refresh(): Promise<void> {
+  async refresh(full = true): Promise<void> {
     const { library } = this.plugin;
     if (!library.configured) {
       this.error = t('library.notConfigured');
       return;
     }
     try {
-      const [index, jobs, uploads, runs, status] = await Promise.all([
-        library.index(),
+      const prevUploads = new Set(this.uploads.map(u => u.path));
+      const [jobs, uploads, status, index, runs] = await Promise.all([
         library.jobs(),
         library.uploads().catch(() => [] as RemoteUpload[]),     // a server before 0.9
-        library.backupRuns().catch(() => [] as BackupRun[]),
         library.status().catch(() => null),                      // a server before 0.10
+        full || !this.loaded ? library.index() : Promise.resolve(null),
+        full || !this.loaded ? library.backupRuns().catch(() => [] as BackupRun[]) : Promise.resolve(null),
       ]);
-      this.index = index;
+      // An upload in pieces just finished: fetch index.json so the completed file appears.
+      const uploadFinished = !full && this.loaded && [...prevUploads].some(p => !uploads.some(u => u.path === p));
+      if (index !== null) this.index = index;
+      else if (uploadFinished) this.index = await library.index().catch(() => this.index);
+      if (runs !== null) this.runs = runs;
       this.jobs = jobs.jobs;
       this.uploads = uploads;
-      this.runs = runs;
       this.status = status;
       this.plugin.transcriptSync.remember(jobs.jobs);
       this.error = null;
@@ -83,6 +87,12 @@ export class ProgressList {
   /** Under way on the server: worth asking again soon. */
   get moving(): boolean {
     return this.progress.counts.running > 0 || this.progress.rows.some(r => r.section === 'queued');
+  }
+
+  /** Any row showing a live elapsed/ETA duration that ticks with the clock. */
+  get hasTickingClock(): boolean {
+    const c = this.progress.counts;
+    return c.running > 0 || c.queued > 0 || c.backup > 0;
   }
 
   /** Jobs as sync last saw them, newer than what refresh fetched. */
@@ -412,18 +422,30 @@ export class ProgressList {
       const find = actions.createEl('button', { text: t('library.progress.showInMedia') });
       find.addEventListener('click', () => this.host.find(r.name));
     }
-    if (r.section === 'failed' && r.vaultPath) {
+    const canRetryJob = r.section === 'failed' && (!!r.vaultPath || !!r.transcribe.job?.path.startsWith('_archive/'));
+    if (canRetryJob) {
       const retry = actions.createEl('button', { cls: 'mod-cta', text: t('library.retry') });
       retry.addEventListener('click', () => { void this.retry(r); });
+    }
+    if (r.upload?.live?.state === 'waiting') {
+      const retryUpload = actions.createEl('button', { cls: 'mod-cta', text: t('library.retry') });
+      retryUpload.addEventListener('click', () => { void this.plugin.uploader.retryNow(); });
     }
     if (!actions.childElementCount) actions.remove();
   }
 
   private async retry(r: ProgressRow): Promise<void> {
-    if (!r.vaultPath) return;
     try {
-      await this.plugin.library.transcribe(r.vaultPath, true);
-      await this.refresh();
+      if (r.vaultPath) {
+        await this.plugin.library.transcribe(r.vaultPath, true);
+      } else if (r.transcribe.job?.path.startsWith('_archive/')) {
+        const job = r.transcribe.job;
+        const name = job.path.slice('_archive/'.length);
+        await this.plugin.library.transcribeArchived(name, job.sourceUrl ?? '', job.title ?? '', true);
+      } else {
+        return;
+      }
+      await this.refresh(false);
       this.host.rerender();
     } catch (e) {
       new Notice((e as Error).message);
@@ -434,7 +456,7 @@ export class ProgressList {
   poll(): number {
     return window.setInterval(() => {
       if (!this.moving) return;
-      void this.refresh().then(() => this.host.rerender());
+      void this.refresh(false).then(() => this.host.rerender());
     }, POLL_MS);
   }
 }

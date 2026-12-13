@@ -14,10 +14,13 @@ import { storeFor } from "./store";
 import { VideoEmbeds } from "./videos";
 import { t } from "../../i18n";
 
+const MODIFY_DEBOUNCE_MS = 3000;
+
 export default class ArchiveRedirectPlugin extends ModulePlugin {
 	settings!: ArchiveSettings;
 	readonly servers = new ArchiveServers(this);
 	readonly videos = new VideoEmbeds(this);
+	private readonly modifyTimers = new Map<string, number>();
 
 	async start() {
 		await this.loadSettings();
@@ -34,12 +37,24 @@ export default class ArchiveRedirectPlugin extends ModulePlugin {
 		// Live Preview / Source mode (CM6)
 		this.registerEditorExtension(createLivePreviewExtension(this));
 
+		this.register(() => {
+			for (const id of this.modifyTimers.values()) window.clearTimeout(id);
+			this.modifyTimers.clear();
+		});
+
 		this.registerEvent(
-			this.app.vault.on("modify", async (file) => {
+			this.app.vault.on("modify", (file) => {
 				if (!this.settings.autoArchiveOnModify) return;
 				if (!(file instanceof TFile) || file.extension !== "md") return;
 				if (!isInScope(file.path, this.settings.includedPaths)) return;
-				await this.archiveMd(file);
+				const prev = this.modifyTimers.get(file.path);
+				if (prev !== undefined) window.clearTimeout(prev);
+				const path = file.path;
+				this.modifyTimers.set(path, window.setTimeout(() => {
+					this.modifyTimers.delete(path);
+					const current = this.app.vault.getAbstractFileByPath(path);
+					if (current instanceof TFile) void this.archiveMd(current);
+				}, MODIFY_DEBOUNCE_MS));
 			}),
 		);
 

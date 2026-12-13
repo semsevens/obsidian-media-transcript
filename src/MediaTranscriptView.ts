@@ -18,7 +18,7 @@ import { parseTimeRange, timeFragment, timeRangeFragment } from './utils/timeFra
 import { joinParts, quoteBlock, quoteLabel } from './utils/quote';
 import { t, type TextKey } from './i18n';
 import { renderBar, renderCover } from './library/PlayerBar';
-import { iconButton, renderControls } from './ui/controls';
+import { handlePlaybackKey, iconButton, renderControls } from './ui/controls';
 import { whereFrom } from './ui/whereFrom';
 
 // Transcript text size bounds (px). Defined here rather than in settings.ts to
@@ -145,11 +145,20 @@ export class MediaTranscriptView extends FileView {
     this.register(() => resized.disconnect());
     // Left or put aside, this view gives back Obsidian's bar.
     this.registerEvent(this.app.workspace.on('active-leaf-change', () => this.paintImmersive()));
+    // Playback shortcuts when this view is active (Space play/pause, ←/→ seek, [/] speed).
+    this.registerDomEvent(document, 'keydown', e => this.onKeyDown(e));
     this.register(() => {
       window.clearTimeout(this.idleTimer);
       document.body.removeClass('mt-immersive');
       this.containerEl.removeClass('mt-overlay-leaf');
     });
+  }
+
+  private onKeyDown(e: KeyboardEvent) {
+    if (this.app.workspace.getActiveViewOfType(MediaTranscriptView) !== this) return;
+    if (document.querySelector('.modal-container')) return;
+    if (!this.mediaEl) return;
+    handlePlaybackKey(e, this.mediaEl);
   }
 
   private showsVideo(): boolean {

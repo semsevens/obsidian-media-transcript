@@ -101,6 +101,11 @@ export class LibraryView extends ItemView {
     }));
     // The progress tab moves on its own: uploads, jobs, transcripts arriving, and the clock.
     const progressPaint = () => { if (this.tab === 'progress' && this.progress.loaded) this.renderList(true); };
+    const hasSelectionInList = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
+      return this.listEl.contains(sel.anchorNode) || this.listEl.contains(sel.focusNode);
+    };
     this.register(this.plugin.uploader.subscribe(progressPaint));
     this.register(this.plugin.transcriptSync.onJobs(() => {
       this.progress.takeJobs(this.plugin.transcriptSync.known);
@@ -108,7 +113,9 @@ export class LibraryView extends ItemView {
     }));
     this.register(this.plugin.transcripts.onChange(progressPaint));
     this.registerInterval(this.progress.poll());
-    this.registerInterval(window.setInterval(progressPaint, 10_000));
+    this.registerInterval(window.setInterval(() => {
+      if (this.progress.hasTickingClock && !hasSelectionInList()) progressPaint();
+    }, 10_000));
     this.statusEl = root.createDiv('mo-lib-status');
     this.listEl = root.createDiv('mo-lib-list');
     // What plays goes on when the library closes: the player in the status bar

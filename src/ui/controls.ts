@@ -4,6 +4,66 @@ import { t } from '../i18n';
 
 export const RATES = [0.75, 1, 1.25, 1.5, 1.75, 2];
 
+/** Step one notch down (-1) or up (+1) through `RATES`, clamping at the ends. */
+export function nextRate(current: number, delta: -1 | 1): number {
+  let idx = RATES.findIndex(r => r >= current - 1e-6);
+  if (idx < 0) idx = RATES.length - 1;
+  return RATES[Math.max(0, Math.min(RATES.length - 1, idx + delta))];
+}
+
+export interface PlaybackTarget {
+  paused: boolean;
+  currentTime: number;
+  duration: number;
+  playbackRate: number;
+  play(): Promise<void> | void;
+  pause(): void;
+}
+
+/**
+ * Handle playback keyboard shortcuts for a media view:
+ * Space (play/pause), ←/→ (±5s, or -15s/+30s with Shift), [/] (speed).
+ * Returns true if the key was handled.
+ */
+export function handlePlaybackKey(
+  e: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'ctrlKey' | 'metaKey' | 'altKey' | 'defaultPrevented' | 'target' | 'preventDefault'>,
+  el: PlaybackTarget,
+): boolean {
+  if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return false;
+  const target = e.target;
+  if (typeof HTMLElement !== 'undefined' && target instanceof HTMLElement) {
+    if (target.isContentEditable || target.closest('input, textarea, select, .mo-ctl-bar')) return false;
+    if (e.key === ' ' && target.closest('button')) return false;
+  }
+  if (e.key === ' ') {
+    e.preventDefault();
+    if (el.paused) void Promise.resolve(el.play()).catch(() => {});
+    else el.pause();
+    return true;
+  }
+  if (e.key === 'ArrowLeft') {
+    e.preventDefault();
+    el.currentTime = Math.max(0, el.currentTime - (e.shiftKey ? 15 : 5));
+    return true;
+  }
+  if (e.key === 'ArrowRight') {
+    e.preventDefault();
+    el.currentTime = Math.min(el.duration || Infinity, el.currentTime + (e.shiftKey ? 30 : 5));
+    return true;
+  }
+  if (e.key === '[') {
+    e.preventDefault();
+    el.playbackRate = nextRate(el.playbackRate, -1);
+    return true;
+  }
+  if (e.key === ']') {
+    e.preventDefault();
+    el.playbackRate = nextRate(el.playbackRate, 1);
+    return true;
+  }
+  return false;
+}
+
 export interface ControlsOptions {
   /** A card in a note: one row, no skip buttons. */
   compact?: boolean;

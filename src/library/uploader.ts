@@ -183,6 +183,14 @@ export class Uploader {
     await this.flush();
   }
 
+  /** Try waiting uploads right away instead of waiting out the backoff timer. */
+  async retryNow(): Promise<void> {
+    window.clearTimeout(this.retryTimer);
+    this.retryTimer = 0;
+    this.failures = 0;
+    await this.flush();
+  }
+
   /** Upload what is waiting, oldest first; stops at the first failure to reach the server. */
   async flush(): Promise<void> {
     if (this.running || !this.enabled() || this.pending.length === 0 || this.stopping.signal.aborted) return;
